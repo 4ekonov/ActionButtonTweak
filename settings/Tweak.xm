@@ -29,9 +29,9 @@ static UIImage *ABRowIcon(void) {
     }
     if (at == NSNotFound) return specs;
     BOOL ru = [[NSLocale preferredLanguages].firstObject hasPrefix:@"ru"];
-    PSSpecifier *row = [PSSpecifier preferenceSpecifierNamed:(ru ? @"Кнопка действия" : @"Action Button")
+    PSSpecifier *row = [NSClassFromString(@"PSSpecifier") preferenceSpecifierNamed:(ru ? @"Кнопка действия" : @"Action Button")
                                                       target:self set:nil get:nil
-                                                      detail:ABActionPickerController.class
+                                                      detail:NSClassFromString(@"ABActionPickerController")
                                                         cell:2 /* PSLinkCell */ edit:nil];
     [row setProperty:@"ABActionButton" forKey:@"id"];
     [row setProperty:ABRowIcon() forKey:@"iconImage"];

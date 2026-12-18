@@ -24,12 +24,15 @@
 static NSDate *gStart;
 static BOOL gInternal = NO;
 
+static LSApplicationWorkspace *ABWorkspace(void) {
+    return [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
+}
 static void ABOpenApp(NSString *bid) {
-    [[LSApplicationWorkspace defaultWorkspace] openApplicationWithBundleID:bid];
+    [ABWorkspace() openApplicationWithBundleID:bid];
 }
 static void ABOpenURL(NSString *s) {
     NSURL *u = [NSURL URLWithString:s];
-    if (u) [[LSApplicationWorkspace defaultWorkspace] openSensitiveURL:u withOptions:nil];
+    if (u) [ABWorkspace() openSensitiveURL:u withOptions:nil];
 }
 static void ABToggleFlashlight(void) {
     AVCaptureDevice *d = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
