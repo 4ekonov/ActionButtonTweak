@@ -61,7 +61,7 @@ static const CGFloat kPageW = 220, kCapW = 100, kCapH = 190;
         UIView *cap = [[UIView alloc] initWithFrame:CGRectMake((kPageW-kCapW)/2, 0, kCapW, kCapH)];
         cap.backgroundColor = it[@"c"]; cap.layer.cornerRadius = kCapW/2; cap.layer.cornerCurve = kCACornerCurveContinuous;
         cap.layer.borderWidth = 3; cap.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.15].CGColor;
-        cap.layer.shadowColor = [it[@"c"] CGColor]; cap.layer.shadowOpacity = 0.35; cap.layer.shadowRadius = 25; cap.layer.shadowOffset = CGSizeZero;
+        cap.layer.shadowColor = ((UIColor *)it[@"c"]).CGColor; cap.layer.shadowOpacity = 0.35; cap.layer.shadowRadius = 25; cap.layer.shadowOffset = CGSizeZero;
         UIImageView *iv = [[UIImageView alloc] initWithImage:ABSym(it[@"s"], 44)];
         iv.contentMode = UIViewContentModeCenter; iv.frame = cap.bounds; [cap addSubview:iv];
         [page addSubview:cap]; [_scroll addSubview:page];
