@@ -10,7 +10,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install dependencies
         run: brew install ldid xz dpkg make
@@ -27,7 +27,12 @@ jobs:
           cp -R "$HOME/theos-sdks/"*.sdk "$HOME/theos/sdks/"
 
       - name: Build
-        run: make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+        run: |
+          set -o pipefail
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless 2>&1 | tee build.log || {
+            grep -nE "error|\*\*\*|No such file|not found" build.log | head -15 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
