@@ -20,14 +20,20 @@ static UIImage *ABRowIcon(void) {
 - (NSMutableArray *)specifiers {
     NSMutableArray *specs = %orig;
     if (![specs isKindOfClass:NSMutableArray.class]) return specs;
-    NSUInteger at = NSNotFound;
+    NSUInteger cc = NSNotFound, gen = NSNotFound;
+    NSArray *ccNames  = @[@"Control Center", @"Пункт управления"];
+    NSArray *genNames = @[@"General", @"Основные"];
     for (NSUInteger i = 0; i < specs.count; i++) {
         PSSpecifier *s = specs[i];
         if ([[s propertyForKey:@"id"] isEqual:@"ABActionButton"]) return specs; // already added
-        if ([s.identifier isEqualToString:@"CONTROL_CENTER"]) at = i + 1;
-        else if (at == NSNotFound && [s.identifier isEqualToString:@"GENERAL"]) at = i + 1;
+        NSString *ident = [(s.identifier ?: @"") lowercaseString];
+        NSString *name = [s valueForKey:@"name"];
+        if (![name isKindOfClass:NSString.class]) name = @"";
+        if (([ident containsString:@"control"] && [ident containsString:@"center"]) || [ccNames containsObject:name]) cc = i + 1;
+        if ([ident isEqualToString:@"general"] || [genNames containsObject:name]) gen = i + 1;
     }
-    if (at == NSNotFound) return specs;
+    NSUInteger at = (cc != NSNotFound) ? cc : gen;
+    if (at == NSNotFound) at = MIN((NSUInteger)8, specs.count); // last resort: still show the row
     BOOL ru = [[NSLocale preferredLanguages].firstObject hasPrefix:@"ru"];
     PSSpecifier *row = [NSClassFromString(@"PSSpecifier") preferenceSpecifierNamed:(ru ? @"Кнопка действия" : @"Action Button")
                                                       target:self set:nil get:nil
@@ -39,3 +45,5 @@ static UIImage *ABRowIcon(void) {
     return specs;
 }
 %end
+
+%ctor { NSLog(@"[ActionButton] Settings part loaded"); }
