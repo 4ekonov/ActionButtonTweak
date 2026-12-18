@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>entry</key><dict>
+    <key>cell</key><string>PSLinkCell</string>
+    <key>label</key><string>ActionButton Tweak</string>
+  </dict>
+  <key>items</key><array>
+    <dict>
+      <key>cell</key><string>PSGroupCell</string>
+      <key>label</key><string>Trigger position</string>
+      <key>footerText</key><string>Which position of the ringer switch fires the selected action. Choose the action in Settings → Action Button.</string>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSSegmentCell</string>
+      <key>defaults</key><string>com.actionbtn.tweak</string>
+      <key>key</key><string>position</string>
+      <key>default</key><string>down</string>
+      <key>validTitles</key><array><string>Switch up</string><string>Switch down</string></array>
+      <key>validValues</key><array><string>up</string><string>down</string></array>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSGroupCell</string>
+      <key>footerText</key><string>ActionButton v1.0.0</string>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSTitleValueCell</string>
+      <key>label</key><string>Version</string>
+      <key>key</key><string>ab_version_static</string>
+      <key>default</key><string>1.0.0</string>
+    </dict>
+  </array>
+  <key>title</key><string>ActionButton</string>
+</dict></plist>

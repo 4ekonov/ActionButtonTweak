@@ -1,0 +1,9 @@
+Package: com.actionbtn.tweak
+Name: ActionButton
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: iPhone 15 Pro/16 style Action Button for the ringer switch (iOS 15-18)
+Maintainer: you
+Author: you
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader (>= 2.2.3), firmware (>= 15.0)
