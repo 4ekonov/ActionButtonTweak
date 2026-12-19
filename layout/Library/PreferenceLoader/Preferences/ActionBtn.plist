@@ -22,6 +22,21 @@
     </dict>
     <dict>
       <key>cell</key><string>PSGroupCell</string>
+      <key>label</key><string>Animation duration</string>
+      <key>footerText</key><string>Banner animation duration multiplier: 1 = original speed, 2 = twice as slow (default), 4 = four times as slow.</string>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSSliderCell</string>
+      <key>defaults</key><string>com.actionbtn.tweak</string>
+      <key>key</key><string>animSpeed</string>
+      <key>default</key><real>2.0</real>
+      <key>min</key><real>0.5</real>
+      <key>max</key><real>4.0</real>
+      <key>showValue</key><true/>
+      <key>isContinuous</key><false/>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSGroupCell</string>
       <key>footerText</key><string>ActionButton v1.0.0</string>
     </dict>
     <dict>

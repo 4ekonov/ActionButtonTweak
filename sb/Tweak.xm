@@ -145,15 +145,21 @@ static void ABShowHUD(NSArray *syms, UIColor *tint, NSString *text) {
         [gHudWin.rootViewController.view addSubview:pill];
         gPill = pill;
 
+        // animation duration multiplier from the tweak prefs (1 = original speed, 2 = twice as slow = default)
+        id kv = ABGet(@"animSpeed");
+        CGFloat k = [kv respondsToSelector:@selector(doubleValue)] ? [kv doubleValue] : 2.0;
+        k = MAX(0.25, MIN(6.0, k));
+        CGFloat inDur = 0.55 * k, outDur = 0.35 * k;
+
         CGFloat off = -(top + h + 20);
         pill.transform = CGAffineTransformMakeTranslation(0, off);
-        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.7 options:0
+        [UIView animateWithDuration:inDur delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.7 options:0
                          animations:^{ pill.transform = CGAffineTransformIdentity; } completion:nil];
 
         NSUInteger tok = ++gHudTok;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((inDur + 1.4) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (tok != gHudTok) return;
-            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseIn
+            [UIView animateWithDuration:outDur delay:0 options:UIViewAnimationOptionCurveEaseIn
                              animations:^{ pill.transform = CGAffineTransformMakeTranslation(0, off); }
                              completion:^(BOOL f) {
                 if (tok == gHudTok) { [pill removeFromSuperview]; gHudWin.hidden = YES; }
