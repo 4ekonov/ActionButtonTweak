@@ -4,6 +4,7 @@
 #import <notify.h>
 #import <QuartzCore/QuartzCore.h>
 #import "ABShared.h"
+#import "ABBridge.h"
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
@@ -21,6 +22,12 @@
 @interface SpringBoard : UIApplication
 - (void)_simulateHomeButtonPress;
 - (id)_accessibilityFrontMostApplication;
+@end
+@interface SBRingerControl : NSObject
+- (BOOL)isRingerMuted;
+- (void)setRingerMuted:(BOOL)m;
+@end
+@interface SBVolumeControl : NSObject
 @end
 @interface SBRingerPillView : UIView
 @end
@@ -396,21 +403,54 @@ static void ABRingerStateEvent(uint64_t st, NSString *src) {
 }
 
 // ---- NOTE: selector names differ between iOS versions. Verify on your device (see README). ----
+static __weak id gRinger = nil;        // SBRingerControl instance (captured from hooks)
+static BOOL gPanelInternal = NO;       // change comes from the volume panel -> not an Action Button event
+static BOOL gSoftSilent = NO;          // "Silent" chosen in the panel while the switch is bound to an action
+static BOOL gReadReal = NO;
+
+static id ABRingerObj(void) {
+    id r = gRinger;
+    if (!r) {
+        Class c = NSClassFromString(@"SBRingerControl");
+        if ([c respondsToSelector:@selector(sharedInstance)]) r = [c performSelector:@selector(sharedInstance)];
+    }
+    return r;
+}
+extern "C" BOOL ABPanelRingerMuted(void) {
+    id r = ABRingerObj(); if (!r) return gSoftSilent;
+    gReadReal = YES; BOOL m = [(SBRingerControl *)r isRingerMuted]; gReadReal = NO;
+    return m;
+}
+extern "C" void ABPanelSetRingerMuted(BOOL m) {
+    id r = ABRingerObj(); if (!r) return;
+    gPanelInternal = YES; gSoftSilent = m;
+    [(SBRingerControl *)r setRingerMuted:m];
+    gPanelInternal = NO;
+}
+
 %hook SBRingerControl
 - (void)setRingerMuted:(BOOL)muted {
+    gRinger = self;
+    if (gPanelInternal) { %orig(muted); return; }
     ABLog(@"setter muted=%d action=%@", muted, gAction);
     gHookMuted = muted; gHookT = CFAbsoluteTimeGetCurrent();
     gHwMuted = muted;
     if ([gAction isEqualToString:@"silent"]) { %orig(muted); }
-    else                                      { %orig(NO); }   // never really mute the phone
+    else                                      { %orig(gSoftSilent ? YES : NO); }   // keep the phone's mode as chosen in the panel
     ABSwitchChanged(muted, @"setter");
 }
-// While we keep the phone un-muted, tell the system the REAL switch position,
+// While the switch is bound to an action, tell the system the REAL switch position,
 // so it keeps calling setRingerMuted: on every flip (including the flip back).
 - (BOOL)isRingerMuted {
-    if (ABSystemHUDSuppressed()) return gHwMuted;
+    gRinger = self;
+    if (!gReadReal && ABSystemHUDSuppressed()) return gHwMuted;
     return %orig;
 }
+%end
+
+%hook SBVolumeControl
+- (void)increaseVolume { %orig; ABShowVolumeStrip(); }
+- (void)decreaseVolume { %orig; ABShowVolumeStrip(); }
 %end
 
 // hide the stock "Silent Mode" banner while the switch is bound to another action
@@ -462,5 +502,6 @@ static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const vo
         ABRingerStateEvent(st, @"notify");
     });
     ABStartPolling();
+    ABVolumePanelInit();
     ABLog(@"ActionButton SpringBoard part loaded, action=%@", gAction);
 }

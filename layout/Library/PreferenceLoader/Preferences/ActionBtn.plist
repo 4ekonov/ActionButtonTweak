@@ -37,6 +37,18 @@
     </dict>
     <dict>
       <key>cell</key><string>PSGroupCell</string>
+      <key>label</key><string>Volume panel</string>
+      <key>footerText</key><string>Press and hold the volume bar after changing the volume to open sliders for Media, Ringer &amp; notifications and Alarm, plus a Sound/Silent switch.</string>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSSwitchCell</string>
+      <key>label</key><string>Expanded volume panel</string>
+      <key>defaults</key><string>com.actionbtn.tweak</string>
+      <key>key</key><string>volPanel</string>
+      <key>default</key><true/>
+    </dict>
+    <dict>
+      <key>cell</key><string>PSGroupCell</string>
       <key>footerText</key><string>ActionButton v1.0.0</string>
     </dict>
     <dict>
