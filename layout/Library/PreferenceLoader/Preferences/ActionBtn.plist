@@ -15,6 +15,7 @@
       <key>cell</key><string>PSSegmentCell</string>
       <key>defaults</key><string>com.actionbtn.tweak</string>
       <key>key</key><string>position</string>
+      <key>PostNotification</key><string>com.actionbtn.tweak/changed</string>
       <key>default</key><string>down</string>
       <key>validTitles</key><array><string>Switch up</string><string>Switch down</string></array>
       <key>validValues</key><array><string>up</string><string>down</string></array>

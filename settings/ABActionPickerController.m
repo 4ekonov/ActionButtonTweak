@@ -38,6 +38,7 @@ static const CGFloat kPageW = 220, kCapW = 100, kCapH = 190;
      @{@"id":@"focus",        @"t":@"Focus",          @"d":@"Turn Do Not Disturb on or off.",                       @"s":@[@"moon.fill"], @"c":RGB(88,86,214)},
      @{@"id":@"camera",       @"t":@"Camera",         @"d":@"Quickly open the Camera.",                              @"s":@[@"camera.fill"], @"c":RGB(99,99,102)},
      @{@"id":@"flashlight",   @"t":@"Flashlight",     @"d":@"Turn the flashlight on or off.",                        @"s":@[@"flashlight.on.fill",@"bolt.fill"], @"c":RGB(255,204,0)},
+     @{@"id":@"vpn",          @"t":@"VPN",            @"d":@"Turn VPN on or off. Moving the switch back turns it off.", @"s":@[@"lock.shield.fill",@"lock.fill"], @"c":RGB(10,132,255)},
      @{@"id":@"voicememo",    @"t":@"Voice Memo",     @"d":@"Open Voice Memos to record.",                           @"s":@[@"waveform"], @"c":RGB(255,59,48)},
      @{@"id":@"music",        @"t":@"Recognize Music",@"d":@"Identify songs playing around you.",                    @"s":@[@"shazam.logo.fill",@"music.note"], @"c":RGB(10,132,255)},
      @{@"id":@"translate",    @"t":@"Translate",      @"d":@"Translate text and conversations.",                     @"s":@[@"translate",@"character.bubble.fill"], @"c":RGB(10,132,255)},

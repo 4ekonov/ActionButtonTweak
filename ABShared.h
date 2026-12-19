@@ -8,6 +8,7 @@ static inline id ABGet(NSString *key) {
 static inline void ABSet(NSString *key, id val) {
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)val, AB_DOMAIN);
     CFPreferencesAppSynchronize(AB_DOMAIN);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.actionbtn.tweak/changed"), NULL, NULL, YES);
 }
 static inline NSString *ABAction(void) {
     id v = ABGet(@"action");

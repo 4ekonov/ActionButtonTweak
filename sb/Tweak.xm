@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
 #import "ABShared.h"
 
 @interface LSApplicationWorkspace : NSObject
@@ -10,6 +11,14 @@
 @interface SBControlCenterController : NSObject
 + (instancetype)sharedInstance;
 - (void)presentAnimated:(BOOL)a;
+- (void)dismissAnimated:(BOOL)a;
+@end
+@interface SBApplication : NSObject
+- (NSString *)bundleIdentifier;
+@end
+@interface SpringBoard : UIApplication
+- (void)_simulateHomeButtonPress;
+- (id)_accessibilityFrontMostApplication;
 @end
 @interface DNDModeAssertionDetails : NSObject
 + (instancetype)userRequestedAssertionDetailsWithIdentifier:(NSString *)i modeIdentifier:(NSString *)m lifetime:(id)l;
@@ -23,58 +32,254 @@
 
 static NSDate *gStart;
 static BOOL gInternal = NO;
+static NSString *gAction = @"silent";
+static NSString *gLaunched = nil;
 
+static dispatch_queue_t ABQueue(void) {
+    static dispatch_queue_t q; static dispatch_once_t t;
+    dispatch_once(&t, ^{ q = dispatch_queue_create("com.actionbtn.work", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+static BOOL ABRu(void) { return [[NSLocale preferredLanguages].firstObject hasPrefix:@"ru"]; }
+static UIColor *ABC(int r, int g, int b) { return [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1]; }
+
+// ---------------- action metadata (HUD icon/title) ----------------
+static NSDictionary *ABMeta(void) {
+    static NSDictionary *m; static dispatch_once_t t;
+    dispatch_once(&t, ^{
+        m = @{
+          @"focus":      @{@"en":@"Focus",        @"ru":@"Фокусирование", @"on":@[@"moon.fill"], @"off":@[@"moon"], @"c":ABC(140,130,255), @"toggle":@YES},
+          @"flashlight": @{@"en":@"Flashlight",   @"ru":@"Фонарик",       @"on":@[@"flashlight.on.fill",@"bolt.fill"], @"off":@[@"flashlight.off.fill",@"bolt.slash"], @"c":ABC(255,204,0), @"toggle":@YES},
+          @"vpn":        @{@"en":@"VPN",          @"ru":@"VPN",           @"on":@[@"lock.shield.fill",@"lock.fill"], @"off":@[@"lock.shield",@"lock.open"], @"c":ABC(10,132,255), @"toggle":@YES},
+          @"camera":     @{@"en":@"Camera",       @"ru":@"Камера",        @"on":@[@"camera.fill"], @"c":ABC(200,200,205)},
+          @"voicememo":  @{@"en":@"Voice Memo",   @"ru":@"Диктофон",      @"on":@[@"waveform"], @"c":ABC(255,59,48)},
+          @"music":      @{@"en":@"Shazam",       @"ru":@"Shazam",        @"on":@[@"shazam.logo.fill",@"music.note"], @"c":ABC(10,132,255)},
+          @"translate":  @{@"en":@"Translate",    @"ru":@"Перевод",       @"on":@[@"translate",@"character.bubble.fill"], @"c":ABC(10,132,255)},
+          @"magnifier":  @{@"en":@"Magnifier",    @"ru":@"Лупа",          @"on":@[@"plus.magnifyingglass"], @"c":ABC(52,199,89)},
+          @"controls":   @{@"en":@"Control Center",@"ru":@"Пункт управления",@"on":@[@"switch.2",@"slider.horizontal.3"], @"off":@[@"switch.2",@"slider.horizontal.3"], @"c":ABC(180,180,185), @"toggle":@YES},
+          @"shortcut":   @{@"en":@"Shortcut",     @"ru":@"Команда",       @"on":@[@"square.2.layers.3d.fill",@"square.stack.3d.up.fill"], @"c":ABC(255,45,85)},
+          @"accessibility":@{@"en":@"Accessibility",@"ru":@"Универсальный доступ",@"on":@[@"accessibility",@"figure.arms.open"], @"c":ABC(10,132,255)},
+        };
+    });
+    return m;
+}
+
+// ---------------- stock-like HUD sliding from the top ----------------
+static UIWindow *gHudWin;
+static UIView *gPill;
+static NSUInteger gHudTok;
+
+static UIImage *ABSymImg(NSArray *names, UIColor *tint) {
+    for (NSString *n in names) {
+        UIImage *i = [UIImage systemImageNamed:n withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]];
+        if (i) return [i imageWithTintColor:tint renderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    return nil;
+}
+
+static void ABShowHUD(NSArray *syms, UIColor *tint, NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGRect sb = UIScreen.mainScreen.bounds;
+        if (!gHudWin) {
+            UIWindowScene *sc = nil;
+            for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+                if ([s isKindOfClass:UIWindowScene.class]) { sc = (UIWindowScene *)s; break; }
+            gHudWin = sc ? [[UIWindow alloc] initWithWindowScene:sc] : [[UIWindow alloc] initWithFrame:sb];
+            gHudWin.frame = sb;
+            gHudWin.windowLevel = 100000;
+            gHudWin.backgroundColor = UIColor.clearColor;
+            gHudWin.userInteractionEnabled = NO;
+            UIViewController *vc = [UIViewController new];
+            vc.view.backgroundColor = UIColor.clearColor;
+            vc.view.userInteractionEnabled = NO;
+            gHudWin.rootViewController = vc;
+        }
+        gHudWin.hidden = NO;
+        [gPill removeFromSuperview];
+
+        UILabel *l = [UILabel new];
+        l.text = text; l.textColor = UIColor.whiteColor;
+        l.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        [l sizeToFit];
+        CGFloat w = MIN(16 + 24 + 8 + l.bounds.size.width + 20, sb.size.width - 40);
+        CGFloat top = (sb.size.height >= 852) ? 62 : ((sb.size.height >= 812) ? 52 : 26);
+
+        UIVisualEffectView *pill = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+        pill.frame = CGRectMake((sb.size.width - w) / 2, top, w, 44);
+        pill.layer.cornerRadius = 22; pill.layer.cornerCurve = kCACornerCurveContinuous; pill.clipsToBounds = YES;
+        pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        UIImageView *iv = [[UIImageView alloc] initWithImage:ABSymImg(syms, tint)];
+        iv.contentMode = UIViewContentModeCenter; iv.frame = CGRectMake(14, 0, 24, 44);
+        l.frame = CGRectMake(46, 0, w - 46 - 14, 44);
+        [pill.contentView addSubview:iv]; [pill.contentView addSubview:l];
+        [gHudWin.rootViewController.view addSubview:pill];
+        gPill = pill;
+
+        CGFloat off = -(top + 70);
+        pill.transform = CGAffineTransformMakeTranslation(0, off);
+        [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.7 options:0
+                         animations:^{ pill.transform = CGAffineTransformIdentity; } completion:nil];
+
+        NSUInteger tok = ++gHudTok;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (tok != gHudTok) return;
+            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseIn
+                             animations:^{ pill.transform = CGAffineTransformMakeTranslation(0, off); }
+                             completion:^(BOOL f) {
+                if (tok == gHudTok) { [pill removeFromSuperview]; gHudWin.hidden = YES; }
+            }];
+        });
+    });
+}
+
+// ---------------- low-level actions ----------------
 static LSApplicationWorkspace *ABWorkspace(void) {
     return [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
 }
-static void ABOpenApp(NSString *bid) {
+static void ABOpenApp(NSString *bid) {            // call only from ABQueue (never main thread: it blocks)
+    gLaunched = bid;
     [ABWorkspace() openApplicationWithBundleID:bid];
 }
-static void ABOpenURL(NSString *s) {
+static void ABOpenURL(NSString *s, NSString *bid) { // call only from ABQueue
     NSURL *u = [NSURL URLWithString:s];
+    gLaunched = bid;
     if (u) [ABWorkspace() openSensitiveURL:u withOptions:nil];
 }
-static void ABToggleFlashlight(void) {
+static void ABGoHomeIfFrontmost(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SpringBoard *sb = (SpringBoard *)UIApplication.sharedApplication;
+        if (!gLaunched || ![sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]) return;
+        SBApplication *app = [sb _accessibilityFrontMostApplication];
+        if (app && [[app bundleIdentifier] isEqualToString:gLaunched] && [sb respondsToSelector:@selector(_simulateHomeButtonPress)])
+            [sb _simulateHomeButtonPress];
+    });
+}
+static void ABSetFlashlight(BOOL on) {
     AVCaptureDevice *d = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
     if (!d.hasTorch) return;
     if ([d lockForConfiguration:nil]) {
-        d.torchMode = (d.torchMode == AVCaptureTorchModeOn) ? AVCaptureTorchModeOff : AVCaptureTorchModeOn;
+        if (on) { [d setTorchModeOnWithLevel:1.0 error:nil]; } else { d.torchMode = AVCaptureTorchModeOff; }
         [d unlockForConfiguration];
     }
 }
-static void ABToggleFocus(void) {
+static void ABSetFocus(BOOL on) {
     Class svcC = NSClassFromString(@"DNDModeAssertionService");
     Class detC = NSClassFromString(@"DNDModeAssertionDetails");
     if (!svcC || !detC) return;
     DNDModeAssertionService *svc = [svcC serviceForClientIdentifier:@"com.apple.donotdisturb.control-center.module"];
     NSError *err = nil;
-    if ([svc activeModeAssertionWithError:&err]) {
-        [svc invalidateAllActiveModeAssertionsWithError:&err];
-    } else {
+    if (on) {
+        if ([svc activeModeAssertionWithError:&err]) return;
         id det = [detC userRequestedAssertionDetailsWithIdentifier:@"com.apple.control-center.manual-toggle"
                                                     modeIdentifier:@"com.apple.donotdisturb.mode.default"
                                                           lifetime:nil];
         [svc takeModeAssertionWithDetails:det error:&err];
+    } else {
+        [svc invalidateAllActiveModeAssertionsWithError:&err];
     }
 }
 
-static void ABPerform(NSString *a) {
+// VPN through SystemConfiguration (resolved at runtime, no link-time dependency)
+typedef const void *SCRef;
+typedef SCRef (*FnPrefsCreate)(CFAllocatorRef, CFStringRef, CFStringRef);
+typedef CFArrayRef (*FnSvcAll)(SCRef);
+typedef SCRef (*FnSvcIface)(SCRef);
+typedef CFStringRef (*FnIfType)(SCRef);
+typedef CFStringRef (*FnSvcID)(SCRef);
+typedef SCRef (*FnConnCreate)(CFAllocatorRef, CFStringRef, void *, void *);
+typedef int (*FnConnStatus)(SCRef);
+typedef Boolean (*FnConnStart)(SCRef, CFDictionaryRef, Boolean);
+typedef Boolean (*FnConnStop)(SCRef, Boolean);
+
+static BOOL ABSetVPN(BOOL on) {
+    void *h = dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", RTLD_NOW);
+    if (!h) return NO;
+    FnPrefsCreate PrefsCreate = (FnPrefsCreate)dlsym(h, "SCPreferencesCreate");
+    FnSvcAll      SvcAll      = (FnSvcAll)dlsym(h, "SCNetworkServiceCopyAll");
+    FnSvcIface    SvcIface    = (FnSvcIface)dlsym(h, "SCNetworkServiceGetInterface");
+    FnIfType      IfType      = (FnIfType)dlsym(h, "SCNetworkInterfaceGetInterfaceType");
+    FnSvcID       SvcID       = (FnSvcID)dlsym(h, "SCNetworkServiceGetServiceID");
+    FnConnCreate  ConnCreate  = (FnConnCreate)dlsym(h, "SCNetworkConnectionCreateWithServiceID");
+    FnConnStatus  ConnStatus  = (FnConnStatus)dlsym(h, "SCNetworkConnectionGetStatus");
+    FnConnStart   ConnStart   = (FnConnStart)dlsym(h, "SCNetworkConnectionStart");
+    FnConnStop    ConnStop    = (FnConnStop)dlsym(h, "SCNetworkConnectionStop");
+    if (!PrefsCreate || !SvcAll || !SvcIface || !IfType || !SvcID || !ConnCreate || !ConnStatus || !ConnStart || !ConnStop) return NO;
+
+    SCRef prefs = PrefsCreate(NULL, CFSTR("ActionButton"), NULL);
+    if (!prefs) return NO;
+    CFArrayRef svcs = SvcAll(prefs);
+    BOOL found = NO;
+    if (svcs) {
+        for (CFIndex i = 0; i < CFArrayGetCount(svcs); i++) {
+            SCRef svc = CFArrayGetValueAtIndex(svcs, i);
+            SCRef ifc = SvcIface(svc);
+            CFStringRef type = ifc ? IfType(ifc) : NULL;
+            if (!type || !CFEqual(type, CFSTR("VPN"))) continue;
+            SCRef conn = ConnCreate(NULL, SvcID(svc), NULL, NULL);
+            if (!conn) continue;
+            found = YES;
+            int st = ConnStatus(conn); // 0 disconnected, 2 connected, 3 connecting
+            if (on) { if (st == 0) ConnStart(conn, NULL, true); CFRelease(conn); break; }
+            else if (st == 2 || st == 3) ConnStop(conn, true);
+            CFRelease(conn);
+        }
+        CFRelease(svcs);
+    }
+    CFRelease(prefs);
+    return found;
+}
+
+// ---------------- state-based dispatcher ----------------
+// on == YES : switch is in the "trigger" position -> activate
+// on == NO  : switch moved back                   -> deactivate
+static void ABApply(NSString *act, BOOL on) {
+    NSDictionary *m = ABMeta()[act];
+    if (!m) return;
+    BOOL toggle = [m[@"toggle"] boolValue];
+    NSString *title = ABRu() ? m[@"ru"] : m[@"en"];
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
-        if      ([a isEqualToString:@"focus"])         ABToggleFocus();
-        else if ([a isEqualToString:@"camera"])        ABOpenApp(@"com.apple.camera");
-        else if ([a isEqualToString:@"flashlight"])    ABToggleFlashlight();
-        else if ([a isEqualToString:@"voicememo"])     ABOpenApp(@"com.apple.VoiceMemos");
-        else if ([a isEqualToString:@"music"])         ABOpenURL(@"shazam://shazam");
-        else if ([a isEqualToString:@"translate"])     ABOpenApp(@"com.apple.Translate");
-        else if ([a isEqualToString:@"magnifier"])     ABOpenApp(@"com.apple.Magnifier");
-        else if ([a isEqualToString:@"controls"])      [[NSClassFromString(@"SBControlCenterController") sharedInstance] presentAnimated:YES];
-        else if ([a isEqualToString:@"accessibility"]) ABOpenURL(@"prefs:root=ACCESSIBILITY");
-        else if ([a isEqualToString:@"shortcut"]) {
+        if (toggle || on) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurred];
+    });
+    if (toggle) {
+        NSString *state = on ? (ABRu() ? @" — вкл." : @" On") : (ABRu() ? @" — выкл." : @" Off");
+        ABShowHUD(on ? m[@"on"] : m[@"off"], m[@"c"], [title stringByAppendingString:state]);
+    } else if (on) {
+        ABShowHUD(m[@"on"], m[@"c"], title);
+    }
+
+    dispatch_async(ABQueue(), ^{
+        if      ([act isEqualToString:@"flashlight"]) ABSetFlashlight(on);
+        else if ([act isEqualToString:@"focus"])      ABSetFocus(on);
+        else if ([act isEqualToString:@"vpn"]) {
+            if (!ABSetVPN(on))
+                ABShowHUD(@[@"exclamationmark.triangle.fill"], ABC(255,159,10), ABRu() ? @"VPN не настроен" : @"No VPN configured");
+        }
+        else if ([act isEqualToString:@"controls"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SBControlCenterController *cc = [NSClassFromString(@"SBControlCenterController") sharedInstance];
+                if (on) [cc presentAnimated:YES]; else [cc dismissAnimated:YES];
+            });
+        }
+        else if ([act isEqualToString:@"shortcut"]) {
             NSString *n = ABGet(@"shortcutName");
-            if ([n isKindOfClass:NSString.class] && n.length) {
+            if (on && [n isKindOfClass:NSString.class] && n.length) {
                 NSString *enc = [n stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-                ABOpenURL([@"shortcuts://run-shortcut?name=" stringByAppendingString:enc]);
+                ABOpenURL([@"shortcuts://run-shortcut?name=" stringByAppendingString:enc], @"com.apple.shortcuts");
+            }
+        }
+        else {
+            NSString *bid = nil;
+            if      ([act isEqualToString:@"camera"])    bid = @"com.apple.camera";
+            else if ([act isEqualToString:@"voicememo"]) bid = @"com.apple.VoiceMemos";
+            else if ([act isEqualToString:@"translate"]) bid = @"com.apple.Translate";
+            else if ([act isEqualToString:@"magnifier"]) bid = @"com.apple.Magnifier";
+            if (on) {
+                if (bid) ABOpenApp(bid);
+                else if ([act isEqualToString:@"music"])         ABOpenURL(@"shazam://shazam", @"com.shazam.Shazam");
+                else if ([act isEqualToString:@"accessibility"]) ABOpenURL(@"prefs:root=ACCESSIBILITY", @"com.apple.Preferences");
+            } else {
+                ABGoHomeIfFrontmost();
             }
         }
     });
@@ -82,14 +287,13 @@ static void ABPerform(NSString *a) {
 
 static void ABHandle(BOOL muted, void (^orig)(BOOL)) {
     NSString *act = ABAction();
-    // ignore the initial state sync at boot/respring
-    if (gInternal || [[NSDate date] timeIntervalSinceDate:gStart] < 8.0 || [act isEqualToString:@"silent"]) {
-        orig(muted);
-        return;
-    }
-    if (muted == ABTriggerOnMuted() && ![act isEqualToString:@"none"]) ABPerform(act);
-    // never actually mute the phone when the switch is bound to something else
+    gAction = act;
+    if ([act isEqualToString:@"silent"]) { orig(muted); return; }
+    // never really mute the phone when the switch is bound to something else
     gInternal = YES; orig(NO); gInternal = NO;
+    if ([[NSDate date] timeIntervalSinceDate:gStart] < 8.0) return; // ignore state sync at boot/respring
+    if ([act isEqualToString:@"none"]) return;
+    ABApply(act, muted == ABTriggerOnMuted());
 }
 
 // ---- NOTE: selector names differ between iOS versions. Verify on your device (see README). ----
@@ -97,6 +301,19 @@ static void ABHandle(BOOL muted, void (^orig)(BOOL)) {
 - (void)setRingerMuted:(BOOL)muted {
     ABHandle(muted, ^(BOOL m){ %orig(m); });
 }
+- (BOOL)isRingerMuted {
+    if (!gInternal && ![gAction isEqualToString:@"silent"]) return NO;
+    return %orig;
+}
 %end
 
-%ctor { gStart = [NSDate date]; }
+static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef ui) {
+    gAction = ABAction();
+}
+
+%ctor {
+    gStart = [NSDate date];
+    gAction = ABAction();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, ABReload,
+        CFSTR("com.actionbtn.tweak/changed"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+}
