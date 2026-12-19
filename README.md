@@ -8,3 +8,7 @@ Build: rootless only (Dopamine, palera1n rootless). `make package`, or push to G
 2. Focus uses DNDModeAssertionService (private, may need adjusting).
 3. Row is inserted after identifier CONTROL_CENTER (fallback GENERAL) in Settings.
 4. To swap "up"/"down" meaning, edit ABTriggerOnMuted() in ABShared.h.
+
+## Debug log
+SpringBoard part writes /var/mobile/Library/Preferences/actionbtn.log (open with Filza).
+Flip the switch a few times with e.g. Flashlight selected and send the file content.

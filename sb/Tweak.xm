@@ -40,6 +40,18 @@ static NSDate *gStart;
 static NSString *gAction = @"silent";
 static NSString *gLaunched = nil;
 
+static void ABLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1,2);
+static void ABLog(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], m];
+    NSString *path = @"/var/mobile/Library/Preferences/actionbtn.log";
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) { [line writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil]; return; }
+    [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile];
+}
+
 static dispatch_queue_t ABQueue(void) {
     static dispatch_queue_t q; static dispatch_once_t t;
     dispatch_once(&t, ^{ q = dispatch_queue_create("com.actionbtn.work", DISPATCH_QUEUE_SERIAL); });
@@ -158,6 +170,7 @@ static void ABGoHomeIfFrontmost(void) {
             SBApplication *app = [sb _accessibilityFrontMostApplication];
             match = app && [[app bundleIdentifier] isEqualToString:gLaunched];
         }
+        ABLog(@"go-home match=%d launched=%@", match, gLaunched);
         if (!match) return;
         gLaunched = nil;
         if ([sb respondsToSelector:@selector(_simulateHomeButtonPress)]) { [sb _simulateHomeButtonPress]; return; }
@@ -178,7 +191,7 @@ static void ABSetFlashlight(BOOL on) {
     AVCaptureDevice *d = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
     if (!d.hasTorch) return;
     if ([d lockForConfiguration:nil]) {
-        if (on) { [d setTorchModeOnWithLevel:1.0 error:nil]; } else { d.torchMode = AVCaptureTorchModeOff; }
+        d.torchMode = on ? AVCaptureTorchModeOn : AVCaptureTorchModeOff;
         [d unlockForConfiguration];
     }
 }
@@ -253,6 +266,7 @@ static BOOL ABSetVPN(BOOL on) {
 // on == YES : switch is in the "trigger" position -> activate
 // on == NO  : switch moved back                   -> deactivate
 static void ABApply(NSString *act, BOOL on) {
+    ABLog(@"apply act=%@ on=%d", act, on);
     NSDictionary *m = ABMeta()[act];
     if (!m) return;
     BOOL toggle = [m[@"toggle"] boolValue];
@@ -306,17 +320,21 @@ static void ABApply(NSString *act, BOOL on) {
 }
 
 // ---------------- switch detection ----------------
-static int gLast = -1;                 // last seen switch state (1 = muted position)
+static int gLastApplied = -1;          // last applied switch state (1 = muted position)
+static CFAbsoluteTime gLastT = 0;
 static BOOL gHookMuted = NO;
 static CFAbsoluteTime gHookT = 0;
 static BOOL gZeroMuted = YES;          // learned: does ringerstate==0 mean "muted"?
 
 static BOOL ABSystemHUDSuppressed(void) { return ![gAction isEqualToString:@"silent"]; }
 
-static void ABSwitchChanged(BOOL muted) {
+static void ABSwitchChanged(BOOL muted, NSString *src) {
     int v = muted ? 1 : 0;
-    if (gLast == v) return;            // same position as before -> nothing to do
-    gLast = v;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    ABLog(@"event src=%@ muted=%d (last=%d)", src, v, gLastApplied);
+    // several sources report the same flip: collapse duplicates that arrive within 0.4 s
+    if (gLastApplied == v && now - gLastT < 0.4) return;
+    gLastApplied = v; gLastT = now;
     if ([[NSDate date] timeIntervalSinceDate:gStart] < 8.0) return;   // ignore sync at boot/respring
     NSString *act = ABAction();
     gAction = act;
@@ -324,19 +342,30 @@ static void ABSwitchChanged(BOOL muted) {
     ABApply(act, muted == ABTriggerOnMuted());
 }
 
+// state reported by SpringBoard (0/1); mapping to "muted" is learned from the setter hook
+static void ABRingerStateEvent(uint64_t st, NSString *src) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (CFAbsoluteTimeGetCurrent() - gHookT < 0.6) gZeroMuted = ((st == 0) == gHookMuted);
+        ABSwitchChanged((st == 0) == gZeroMuted, src);
+    });
+}
+
 // ---- NOTE: selector names differ between iOS versions. Verify on your device (see README). ----
 %hook SBRingerControl
 - (void)setRingerMuted:(BOOL)muted {
+    ABLog(@"setter muted=%d action=%@", muted, gAction);
     gHookMuted = muted; gHookT = CFAbsoluteTimeGetCurrent();
     if ([gAction isEqualToString:@"silent"]) { %orig(muted); }
     else                                      { %orig(NO); }   // never really mute the phone
-    ABSwitchChanged(muted);
+    ABSwitchChanged(muted, @"setter");
 }
 %end
 
 // hide the stock "Silent Mode" banner while the switch is bound to another action
 %hook SpringBoard
 - (void)_updateRingerState:(int)state withVisuals:(BOOL)visuals updatePreferenceRegistration:(BOOL)reg {
+    ABLog(@"updateRingerState state=%d visuals=%d", state, visuals);
+    ABRingerStateEvent((uint64_t)state, @"update");
     %orig(state, ABSystemHUDSuppressed() ? NO : visuals, reg);
 }
 %end
@@ -363,9 +392,8 @@ static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const vo
     static int token;
     notify_register_dispatch("com.apple.springboard.ringerstate", &token, dispatch_get_main_queue(), ^(int t) {
         uint64_t st = 0; notify_get_state(t, &st);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (CFAbsoluteTimeGetCurrent() - gHookT < 0.6) gZeroMuted = ((st == 0) == gHookMuted);  // learn mapping
-            ABSwitchChanged((st == 0) == gZeroMuted);
-        });
+        ABLog(@"notify ringerstate=%llu", st);
+        ABRingerStateEvent(st, @"notify");
     });
+    ABLog(@"ActionButton SpringBoard part loaded, action=%@", gAction);
 }
