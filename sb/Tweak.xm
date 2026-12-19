@@ -26,6 +26,10 @@
 @end
 @interface SBRingerHUDViewController : UIViewController
 @end
+@interface FBSSystemService : NSObject
++ (instancetype)sharedService;
+- (void)terminateApplication:(NSString *)bid forReason:(long long)reason andReport:(BOOL)report withDescription:(NSString *)d completion:(id)c;
+@end
 @interface DNDModeAssertionDetails : NSObject
 + (instancetype)userRequestedAssertionDetailsWithIdentifier:(NSString *)i modeIdentifier:(NSString *)m lifetime:(id)l;
 @end
@@ -39,6 +43,7 @@
 static NSDate *gStart;
 static NSString *gAction = @"silent";
 static NSString *gLaunched = nil;
+static CFAbsoluteTime gLaunchedT = 0;
 
 static void ABLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1,2);
 static void ABLog(NSString *fmt, ...) {
@@ -118,21 +123,29 @@ static void ABShowHUD(NSArray *syms, UIColor *tint, NSString *text) {
         l.text = text; l.textColor = UIColor.whiteColor;
         l.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
         [l sizeToFit];
-        CGFloat w = MIN(16 + 24 + 8 + l.bounds.size.width + 20, sb.size.width - 40);
-        CGFloat top = (sb.size.height >= 852) ? 62 : ((sb.size.height >= 812) ? 52 : 26);
+        // Stock banner geometry (measured from the system "Silent Mode" pill): ~227 x 49 pt,
+        // top edge ~8 pt above the safe area, centered.
+        [gHudWin layoutIfNeeded];
+        CGFloat safe = gHudWin.safeAreaInsets.top;
+        if (safe < 20) safe = (sb.size.height >= 852) ? 48 : ((sb.size.height >= 812) ? 44 : 20);
+        CGFloat top = safe - 8;
+        CGFloat h = 49;
+        CGFloat contentW = 24 + 8 + ceil(l.bounds.size.width);
+        CGFloat w = MIN(MAX(227, contentW + 40), sb.size.width - 24);
 
         UIVisualEffectView *pill = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
-        pill.frame = CGRectMake((sb.size.width - w) / 2, top, w, 44);
-        pill.layer.cornerRadius = 22; pill.layer.cornerCurve = kCACornerCurveContinuous; pill.clipsToBounds = YES;
+        pill.frame = CGRectMake((sb.size.width - w) / 2, top, w, h);
+        pill.layer.cornerRadius = h / 2; pill.layer.cornerCurve = kCACornerCurveContinuous; pill.clipsToBounds = YES;
         pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        CGFloat sx = (w - contentW) / 2;
         UIImageView *iv = [[UIImageView alloc] initWithImage:ABSymImg(syms, tint)];
-        iv.contentMode = UIViewContentModeCenter; iv.frame = CGRectMake(14, 0, 24, 44);
-        l.frame = CGRectMake(46, 0, w - 46 - 14, 44);
+        iv.contentMode = UIViewContentModeCenter; iv.frame = CGRectMake(sx, 0, 24, h);
+        l.frame = CGRectMake(sx + 32, 0, ceil(l.bounds.size.width) + 2, h);
         [pill.contentView addSubview:iv]; [pill.contentView addSubview:l];
         [gHudWin.rootViewController.view addSubview:pill];
         gPill = pill;
 
-        CGFloat off = -(top + 70);
+        CGFloat off = -(top + h + 20);
         pill.transform = CGAffineTransformMakeTranslation(0, off);
         [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0.7 options:0
                          animations:^{ pill.transform = CGAffineTransformIdentity; } completion:nil];
@@ -154,37 +167,62 @@ static LSApplicationWorkspace *ABWorkspace(void) {
     return [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
 }
 static void ABOpenApp(NSString *bid) {            // call only from ABQueue (never main thread: it blocks)
-    gLaunched = bid;
+    gLaunched = bid; gLaunchedT = CFAbsoluteTimeGetCurrent();
     [ABWorkspace() openApplicationWithBundleID:bid];
 }
 static void ABOpenURL(NSString *s, NSString *bid) { // call only from ABQueue
     NSURL *u = [NSURL URLWithString:s];
-    gLaunched = bid;
+    gLaunched = bid; gLaunchedT = CFAbsoluteTimeGetCurrent();
     if (u) [ABWorkspace() openSensitiveURL:u withOptions:nil];
 }
-static void ABGoHomeIfFrontmost(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SpringBoard *sb = (SpringBoard *)UIApplication.sharedApplication;
-        BOOL match = NO;
-        if (gLaunched && [sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
-            SBApplication *app = [sb _accessibilityFrontMostApplication];
-            match = app && [[app bundleIdentifier] isEqualToString:gLaunched];
-        }
-        ABLog(@"go-home match=%d launched=%@", match, gLaunched);
-        if (!match) return;
-        gLaunched = nil;
-        if ([sb respondsToSelector:@selector(_simulateHomeButtonPress)]) { [sb _simulateHomeButtonPress]; return; }
-        id ui = [NSClassFromString(@"SBUIController") sharedInstance];
-        for (NSString *n in @[@"clickedMenuButton", @"handleHomeButtonSinglePressUp"]) {
-            SEL sel = NSSelectorFromString(n);
-            if ([ui respondsToSelector:sel]) {
+static BOOL ABCanDetectFront(void) {
+    return [UIApplication.sharedApplication respondsToSelector:@selector(_accessibilityFrontMostApplication)];
+}
+static NSString *ABFrontBundle(void) {   // main thread; nil = home screen (or unknown)
+    SpringBoard *sb = (SpringBoard *)UIApplication.sharedApplication;
+    if (![sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]) return nil;
+    return [(SBApplication *)[sb _accessibilityFrontMostApplication] bundleIdentifier];
+}
+static void ABPressHome(void) {
+    SpringBoard *sb = (SpringBoard *)UIApplication.sharedApplication;
+    if ([sb respondsToSelector:@selector(_simulateHomeButtonPress)]) { [sb _simulateHomeButtonPress]; return; }
+    id ui = [NSClassFromString(@"SBUIController") sharedInstance];
+    for (NSString *n in @[@"clickedMenuButton", @"handleHomeButtonSinglePressUp"]) {
+        SEL sel = NSSelectorFromString(n);
+        if ([ui respondsToSelector:sel]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                [ui performSelector:sel];
+            [ui performSelector:sel];
 #pragma clang diagnostic pop
-                return;
-            }
+            return;
         }
+    }
+}
+static void ABTerminate(NSString *bid) {
+    Class c = NSClassFromString(@"FBSSystemService");
+    ABLog(@"terminate %@ (service=%d)", bid, c != nil);
+    [[c sharedService] terminateApplication:bid forReason:1 andReport:NO withDescription:@"ActionButton" completion:nil];
+}
+// Switch moved back: send the launched app away (Home first, then force-close if it is still there).
+static void ABGoHomeIfFrontmost(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *bid = gLaunched;
+        if (!bid) { ABLog(@"close: nothing launched"); return; }
+        BOOL canDetect = ABCanDetectFront();
+        NSString *front = ABFrontBundle();
+        ABLog(@"close: launched=%@ front=%@ canDetect=%d", bid, front, canDetect);
+        gLaunched = nil;
+        if (canDetect && front && ![front isEqualToString:bid]) return;           // user already moved elsewhere
+        if (canDetect && !front) {                                               // home screen: app may still be launching
+            if (CFAbsoluteTimeGetCurrent() - gLaunchedT < 3.0) ABTerminate(bid);
+            return;
+        }
+        ABPressHome();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSString *f2 = ABFrontBundle();
+            ABLog(@"close: after home front=%@", f2);
+            if (!canDetect || [f2 isEqualToString:bid]) ABTerminate(bid);          // Home did nothing -> force close
+        });
     });
 }
 static void ABSetFlashlight(BOOL on) {
