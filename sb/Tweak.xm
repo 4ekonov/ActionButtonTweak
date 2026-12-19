@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <dlfcn.h>
+#import <notify.h>
+#import <QuartzCore/QuartzCore.h>
 #import "ABShared.h"
 
 @interface LSApplicationWorkspace : NSObject
@@ -20,6 +22,10 @@
 - (void)_simulateHomeButtonPress;
 - (id)_accessibilityFrontMostApplication;
 @end
+@interface SBRingerPillView : UIView
+@end
+@interface SBRingerHUDViewController : UIViewController
+@end
 @interface DNDModeAssertionDetails : NSObject
 + (instancetype)userRequestedAssertionDetailsWithIdentifier:(NSString *)i modeIdentifier:(NSString *)m lifetime:(id)l;
 @end
@@ -31,7 +37,6 @@
 @end
 
 static NSDate *gStart;
-static BOOL gInternal = NO;
 static NSString *gAction = @"silent";
 static NSString *gLaunched = nil;
 
@@ -148,10 +153,25 @@ static void ABOpenURL(NSString *s, NSString *bid) { // call only from ABQueue
 static void ABGoHomeIfFrontmost(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         SpringBoard *sb = (SpringBoard *)UIApplication.sharedApplication;
-        if (!gLaunched || ![sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]) return;
-        SBApplication *app = [sb _accessibilityFrontMostApplication];
-        if (app && [[app bundleIdentifier] isEqualToString:gLaunched] && [sb respondsToSelector:@selector(_simulateHomeButtonPress)])
-            [sb _simulateHomeButtonPress];
+        BOOL match = NO;
+        if (gLaunched && [sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
+            SBApplication *app = [sb _accessibilityFrontMostApplication];
+            match = app && [[app bundleIdentifier] isEqualToString:gLaunched];
+        }
+        if (!match) return;
+        gLaunched = nil;
+        if ([sb respondsToSelector:@selector(_simulateHomeButtonPress)]) { [sb _simulateHomeButtonPress]; return; }
+        id ui = [NSClassFromString(@"SBUIController") sharedInstance];
+        for (NSString *n in @[@"clickedMenuButton", @"handleHomeButtonSinglePressUp"]) {
+            SEL sel = NSSelectorFromString(n);
+            if ([ui respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                [ui performSelector:sel];
+#pragma clang diagnostic pop
+                return;
+            }
+        }
     });
 }
 static void ABSetFlashlight(BOOL on) {
@@ -285,26 +305,48 @@ static void ABApply(NSString *act, BOOL on) {
     });
 }
 
-static void ABHandle(BOOL muted, void (^orig)(BOOL)) {
+// ---------------- switch detection ----------------
+static int gLast = -1;                 // last seen switch state (1 = muted position)
+static BOOL gHookMuted = NO;
+static CFAbsoluteTime gHookT = 0;
+static BOOL gZeroMuted = YES;          // learned: does ringerstate==0 mean "muted"?
+
+static BOOL ABSystemHUDSuppressed(void) { return ![gAction isEqualToString:@"silent"]; }
+
+static void ABSwitchChanged(BOOL muted) {
+    int v = muted ? 1 : 0;
+    if (gLast == v) return;            // same position as before -> nothing to do
+    gLast = v;
+    if ([[NSDate date] timeIntervalSinceDate:gStart] < 8.0) return;   // ignore sync at boot/respring
     NSString *act = ABAction();
     gAction = act;
-    if ([act isEqualToString:@"silent"]) { orig(muted); return; }
-    // never really mute the phone when the switch is bound to something else
-    gInternal = YES; orig(NO); gInternal = NO;
-    if ([[NSDate date] timeIntervalSinceDate:gStart] < 8.0) return; // ignore state sync at boot/respring
-    if ([act isEqualToString:@"none"]) return;
+    if ([act isEqualToString:@"silent"] || [act isEqualToString:@"none"]) return;
     ABApply(act, muted == ABTriggerOnMuted());
 }
 
 // ---- NOTE: selector names differ between iOS versions. Verify on your device (see README). ----
 %hook SBRingerControl
 - (void)setRingerMuted:(BOOL)muted {
-    ABHandle(muted, ^(BOOL m){ %orig(m); });
+    gHookMuted = muted; gHookT = CFAbsoluteTimeGetCurrent();
+    if ([gAction isEqualToString:@"silent"]) { %orig(muted); }
+    else                                      { %orig(NO); }   // never really mute the phone
+    ABSwitchChanged(muted);
 }
-- (BOOL)isRingerMuted {
-    if (!gInternal && ![gAction isEqualToString:@"silent"]) return NO;
-    return %orig;
+%end
+
+// hide the stock "Silent Mode" banner while the switch is bound to another action
+%hook SpringBoard
+- (void)_updateRingerState:(int)state withVisuals:(BOOL)visuals updatePreferenceRegistration:(BOOL)reg {
+    %orig(state, ABSystemHUDSuppressed() ? NO : visuals, reg);
 }
+%end
+%hook SBRingerPillView
+- (void)didMoveToWindow { %orig; if (ABSystemHUDSuppressed()) self.hidden = YES; }
+- (void)layoutSubviews  { %orig; if (ABSystemHUDSuppressed()) self.alpha = 0; }
+%end
+%hook SBRingerHUDViewController
+- (void)viewWillAppear:(BOOL)a        { %orig; if (ABSystemHUDSuppressed()) self.view.alpha = 0; }
+- (void)viewDidLayoutSubviews         { %orig; if (ABSystemHUDSuppressed()) self.view.alpha = 0; }
 %end
 
 static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef ui) {
@@ -316,4 +358,14 @@ static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const vo
     gAction = ABAction();
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, ABReload,
         CFSTR("com.actionbtn.tweak/changed"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+    // Independent switch detection: SpringBoard posts this on every physical flip, even if the setter above isn't called.
+    static int token;
+    notify_register_dispatch("com.apple.springboard.ringerstate", &token, dispatch_get_main_queue(), ^(int t) {
+        uint64_t st = 0; notify_get_state(t, &st);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (CFAbsoluteTimeGetCurrent() - gHookT < 0.6) gZeroMuted = ((st == 0) == gHookMuted);  // learn mapping
+            ABSwitchChanged((st == 0) == gZeroMuted);
+        });
+    });
 }
