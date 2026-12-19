@@ -324,6 +324,7 @@ static int gLastApplied = -1;          // last applied switch state (1 = muted p
 static CFAbsoluteTime gLastT = 0;
 static BOOL gHookMuted = NO;
 static CFAbsoluteTime gHookT = 0;
+static BOOL gHwMuted = NO;             // real position of the physical switch
 static BOOL gZeroMuted = YES;          // learned: does ringerstate==0 mean "muted"?
 
 static BOOL ABSystemHUDSuppressed(void) { return ![gAction isEqualToString:@"silent"]; }
@@ -334,7 +335,7 @@ static void ABSwitchChanged(BOOL muted, NSString *src) {
     ABLog(@"event src=%@ muted=%d (last=%d)", src, v, gLastApplied);
     // several sources report the same flip: collapse duplicates that arrive within 0.4 s
     if (gLastApplied == v && now - gLastT < 0.4) return;
-    gLastApplied = v; gLastT = now;
+    gLastApplied = v; gLastT = now; gHwMuted = muted;
     if ([[NSDate date] timeIntervalSinceDate:gStart] < 8.0) return;   // ignore sync at boot/respring
     NSString *act = ABAction();
     gAction = act;
@@ -355,9 +356,16 @@ static void ABRingerStateEvent(uint64_t st, NSString *src) {
 - (void)setRingerMuted:(BOOL)muted {
     ABLog(@"setter muted=%d action=%@", muted, gAction);
     gHookMuted = muted; gHookT = CFAbsoluteTimeGetCurrent();
+    gHwMuted = muted;
     if ([gAction isEqualToString:@"silent"]) { %orig(muted); }
     else                                      { %orig(NO); }   // never really mute the phone
     ABSwitchChanged(muted, @"setter");
+}
+// While we keep the phone un-muted, tell the system the REAL switch position,
+// so it keeps calling setRingerMuted: on every flip (including the flip back).
+- (BOOL)isRingerMuted {
+    if (ABSystemHUDSuppressed()) return gHwMuted;
+    return %orig;
 }
 %end
 
@@ -378,6 +386,21 @@ static void ABRingerStateEvent(uint64_t st, NSString *src) {
 - (void)viewDidLayoutSubviews         { %orig; if (ABSystemHUDSuppressed()) self.view.alpha = 0; }
 %end
 
+static int gToken;
+static int gPollLast = -1;
+static dispatch_source_t gPollTimer;
+static void ABStartPolling(void) {
+    gPollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(gPollTimer, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 300 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(gPollTimer, ^{
+        if (!ABSystemHUDSuppressed()) { gPollLast = -1; return; }
+        uint64_t st = 0; notify_get_state(gToken, &st);
+        if (gPollLast == -1) { gPollLast = (int)st; return; }
+        if ((int)st != gPollLast) { gPollLast = (int)st; ABLog(@"poll ringerstate=%llu", st); ABRingerStateEvent(st, @"poll"); }
+    });
+    dispatch_resume(gPollTimer);
+}
+
 static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef ui) {
     gAction = ABAction();
 }
@@ -389,11 +412,11 @@ static void ABReload(CFNotificationCenterRef c, void *o, CFStringRef n, const vo
         CFSTR("com.actionbtn.tweak/changed"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
     // Independent switch detection: SpringBoard posts this on every physical flip, even if the setter above isn't called.
-    static int token;
-    notify_register_dispatch("com.apple.springboard.ringerstate", &token, dispatch_get_main_queue(), ^(int t) {
+    notify_register_dispatch("com.apple.springboard.ringerstate", &gToken, dispatch_get_main_queue(), ^(int t) {
         uint64_t st = 0; notify_get_state(t, &st);
         ABLog(@"notify ringerstate=%llu", st);
         ABRingerStateEvent(st, @"notify");
     });
+    ABStartPolling();
     ABLog(@"ActionButton SpringBoard part loaded, action=%@", gAction);
 }
