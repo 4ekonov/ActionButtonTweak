@@ -1,8 +1,13 @@
-export TARGET = iphone:clang:latest:15.0
-export ARCHS = arm64 arm64e
-export THEOS_PACKAGE_SCHEME = rootless
+TARGET := iphone:clang:latest:15.0
+ARCHS = arm64 arm64e
+INSTALL_TARGET_PROCESSES = SpringBoard
+
 include $(THEOS)/makefiles/common.mk
-SUBPROJECTS = sb settings
-include $(THEOS_MAKE_PATH)/aggregate.mk
-after-install::
-	install.exec "killall -9 SpringBoard Preferences || true"
+
+TWEAK_NAME = AndroidBack
+
+AndroidBack_FILES = Tweak.xm
+AndroidBack_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+AndroidBack_FRAMEWORKS = UIKit WebKit QuartzCore
+
+include $(THEOS_MAKE_PATH)/tweak.mk

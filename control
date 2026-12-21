@@ -1,9 +1,9 @@
-Package: com.actionbtn.tweak
-Name: ActionButton
-Version: 1.0.0
-Architecture: iphoneos-arm64
-Description: iPhone 15 Pro/16 style Action Button for the ringer switch (iOS 15-18)
+Package: com.androidback.tweak
+Name: AndroidBack
+Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Version: 1.4.0
+Architecture: iphoneos-arm
+Description: Android-style back swipe from both screen edges
 Maintainer: you
 Author: you
 Section: Tweaks
-Depends: mobilesubstrate, preferenceloader (>= 2.2.3), firmware (>= 15.0)
